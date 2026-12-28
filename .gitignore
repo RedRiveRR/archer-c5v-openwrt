@@ -1,0 +1,25 @@
+# Firmware images & dumps — keep these out of the repo
+*.bin
+*.img
+*.trx
+*.dump
+mtd*.bin
+
+# Local secrets / private config — never commit
+secrets/
+*.key
+*.pem
+id_*
+*_rsa
+*credential*
+*password*
+
+# Serial capture logs (may contain MACs, keys, your WAN details)
+*.log
+boot_*.txt
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*~
