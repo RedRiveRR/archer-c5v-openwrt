@@ -1,148 +1,136 @@
-# TP-Link Archer C5v — OpenWrt unbrick & main-router guide
+# TP-Link Archer C5v — OpenWrt kurtarma (unbrick) ve ana router rehberi
 
-A complete, battle-tested walkthrough for **rescuing a bricked TP-Link Archer C5v**
-over a solderless serial (UART) console, booting OpenWrt from RAM, flashing it
-permanently, and turning the device into your home's **main router** (PPPoE WAN +
-Wi-Fi) on an OpenWrt build.
+Boot döngüsünde **brick olmuş bir TP-Link Archer C5v**'yi lehimsiz seri (UART)
+konsolla kurtarmak, OpenWrt'yi RAM'den açmak, kalıcı olarak flaşlamak ve cihazı
+evin **ana router'ı** (PPPoE WAN + Wi-Fi) yapmak için uçtan uca, denenmiş bir rehber.
 
-> 🇹🇷 **Türkçe:** [README.tr.md](README.tr.md) · Türkçe dökümanlar [docs/tr/](docs/tr/)
+> 🇬🇧 **English:** [README.en.md](README.en.md) · İngilizce dökümanlar [docs/](docs/)
 
-This is written up from a real recovery of a device stuck in a boot loop. Every step
-here actually worked; the [troubleshooting chapter](docs/09-troubleshooting.md)
-collects the dead-ends and surprises so you don't repeat them.
-
----
-
-## ⚠️ Read this first
-
-- **You can permanently destroy the device.** Writing wrong data to NAND, cutting
-  power mid-write, or flashing a firmware built for a different board can leave it
-  unrecoverable. Proceed only if you accept that risk.
-- **A serial (UART) console is effectively mandatory** for recovery. Without it you
-  are flashing blind.
-- **Do not `sysupgrade` until the RAM-booted OpenWrt is proven stable** (ping + SSH
-  working). Flashing an unstable system is how boards die.
-- Firmware images, checksums and addresses here are **examples**. Always verify the
-  checksum of *your own* downloaded file; never trust a hash from a web page blindly.
-- This guide is provided as-is, no warranty. See [LICENSE](LICENSE).
+Bu, cilalı bir kılavuz değil; **araştırma + deneyim** reposudur. Boot döngüsüne girmiş
+gerçek bir cihazın kurtarılmasından yazıldı — buradaki her adım gerçekten işe yaradı.
+[Sorun giderme bölümü](docs/tr/09-sorun-giderme.md) çıkmaz sokakları ve sürprizleri,
+[Çıkarılan dersler](docs/tr/10-dersler.md) bizim hatalarımızı → kurallara dönüştürülmüş
+halde, [Platform araştırması](docs/tr/11-platform-arastirma.md) ise "UART'sız kurulabilir
+mi?" sorusunun dürüst yanıtını ve EcoNet EN751221 ailesi bulgularını toplar.
 
 ---
 
-## The device at a glance
+## ⚠️ Önce bunu oku
+
+- **Cihazı kalıcı olarak öldürebilirsin.** NAND'e yanlış veri yazmak, yazma
+  ortasında elektriği kesmek ya da başka bir karta ait firmware yazmak cihazı
+  kurtarılamaz hale getirebilir. Bu riski kabul ediyorsan devam et.
+- **Seri (UART) konsol kurtarma için fiilen zorunludur.** Onsuz körlemesine
+  flaşlarsın.
+- **RAM'deki OpenWrt kararlı olduğu kanıtlanmadan `sysupgrade` yapma** (ping + SSH
+  çalışmalı). Kararsız sistemi flaşlamak kartları böyle öldürür.
+- Buradaki firmware imajları, checksum'lar ve adresler **örnektir**. Her zaman
+  **kendi indirdiğin dosyanın** checksum'ını doğrula; bir web sayfasındaki hash'e
+  körü körüne güvenme.
+- Bu rehber olduğu gibi, garantisiz sunulur. Bkz. [LICENSE](LICENSE).
+
+---
+
+## Cihaz özeti
 
 | | |
 |---|---|
 | Model | TP-Link Archer C5v |
 | SoC | EcoNet EN751221 (MIPS 34Kc, **big-endian**) |
-| OpenWrt target | `econet-en751221` |
-| Bootloader | `free bootbase version 1.1` — prompt `bldr>` |
-| Recovery path | bootloader rescue **httpd** → load initramfs into RAM → `jump` → `sysupgrade` |
-| WAN (as a router) | Ethernet WAN only (no usable DSL in this build); PPPoE over VLAN on `eth0` |
+| OpenWrt hedefi | `econet-en751221` |
+| Bootloader | `free bootbase version 1.1` — komut istemi `bldr>` |
+| Kurtarma yolu | bootloader rescue **httpd** → initramfs'i RAM'e yükle → `jump` → `sysupgrade` |
+| WAN (router olarak) | Sadece Ethernet WAN (bu derlemede kullanılabilir DSL yok); `eth0` üzerinde VLAN'lı PPPoE |
 
-Full hardware/flash details: [docs/01-hardware.md](docs/01-hardware.md).
-
----
-
-## What happened (the short version)
-
-1. A previous flash wrote the UBI rootfs with the **wrong NAND geometry**
-   (`vid_hdr_offset` 512 instead of 2048). The kernel booted but UBI could not
-   attach → kernel panic → ~2-second boot loop (all LEDs blinking).
-   → [docs/02-why-it-bricked.md](docs/02-why-it-bricked.md)
-2. Recovery: a solderless UART console to reach `bldr>`, the bootloader's rescue
-   **httpd** to drop an OpenWrt **initramfs** image into RAM, a tiny **mover**
-   program (loaded via XMODEM) to relocate it to the kernel's load address, then
-   `jump` to boot OpenWrt entirely from RAM.
-3. With OpenWrt running from RAM and **proven stable**, a real `sysupgrade`
-   rewrote the flash with the **correct geometry**, fixing the broken UBI for good.
-4. The recovered device was then configured as the **main home router**: PPPoE WAN,
-   NAT, DHCP, and Wi-Fi.
+Ayrıntı: [docs/tr/01-donanim.md](docs/tr/01-donanim.md).
 
 ---
 
-## Table of contents
+## Kısaca ne oldu
 
-| # | Chapter | What it covers |
-|---|---------|----------------|
-| 01 | [Hardware & flash layout](docs/01-hardware.md) | SoC, bootloader, MTD partitions, RAM address map |
-| 02 | [Why it bricked](docs/02-why-it-bricked.md) | The UBI `vid_hdr_offset` 512-vs-2048 root cause |
-| 03 | [Solderless UART setup](docs/03-uart-setup.md) | Wiring a Pi (or USB-TTL) to the board's serial header |
-| 04 | [Bootloader rescue httpd](docs/04-bootloader-rescue-httpd.md) | How the in-ROM HTTP uploader actually behaves (reverse-engineered) |
-| 05 | [Recovery, step by step](docs/05-recovery-steps.md) | The exact working sequence from `bldr>` to a RAM OpenWrt |
-| 06 | [Mover & XMODEM](docs/06-mover-xmodem.md) | Why a relocator is needed and how it's verified |
-| 07 | [Backup & sysupgrade](docs/07-backup-sysupgrade.md) | Dumping MTD backups, dry-run, permanent flash, reboot test |
-| 08 | [Main-router setup](docs/08-main-router-setup.md) | PPPoE WAN, firewall/NAT, Wi-Fi, seamless SSID migration |
-| 09 | [Troubleshooting & real scenarios](docs/09-troubleshooting.md) | Every dead-end we hit and how we got out |
-
-Helper scripts (generalized, no personal data): [scripts/](scripts/).
-
----
-
-## Quick start (if you already have a serial console)
-
-```text
-# at the bldr> prompt
-re                       # soft-reboot the bootloader to reset the httpd write pointer
-httpd                    # start the rescue HTTP server
-# upload your OpenWrt *initramfs* image so it lands at the RAM address (see ch. 04–05)
-# load + run the mover via XMODEM to relocate it to the kernel load address (ch. 06)
-jump 0x84000000          # boot OpenWrt from RAM
-# verify it is STABLE (ping + ssh), take MTD backups, then:
-sysupgrade -n /tmp/openwrt-...-squashfs-sysupgrade.bin
-```
-
-Do **not** run this blind — read chapters 04–07 first.
+1. Önceki bir flaş, UBI rootfs'i **yanlış NAND geometrisiyle** yazmış
+   (`vid_hdr_offset` 2048 yerine 512). Kernel açılıyordu ama UBI bağlanamıyordu →
+   kernel panik → ~2 saniyelik boot döngüsü (tüm LED'ler yanıp sönüyor).
+   → [docs/tr/02-brick-nedeni.md](docs/tr/02-brick-nedeni.md)
+2. Kurtarma: `bldr>`'a ulaşmak için lehimsiz UART konsol, bootloader'ın rescue
+   **httpd**'si ile OpenWrt **initramfs** imajını RAM'e bırakma, XMODEM ile yüklenen
+   küçük bir **mover** programıyla imajı kernel yük adresine taşıma, sonra `jump` ile
+   OpenWrt'yi tamamen RAM'den açma.
+3. OpenWrt RAM'de çalışırken ve **kararlılığı kanıtlandıktan sonra**, gerçek bir
+   `sysupgrade` flash'ı **doğru geometriyle** yeniden yazdı; bozuk UBI kalıcı olarak
+   düzeldi.
+4. Kurtarılan cihaz **ana ev router'ı** olarak yapılandırıldı: PPPoE WAN, NAT, DHCP
+   ve Wi-Fi.
 
 ---
 
-## Contributing
+## İçindekiler
 
-Corrections, additional scenarios, and results on neighbouring boards
-(other EcoNet EN751221 devices) are welcome. Please keep personal data
-(credentials, public IPs, SSIDs, MAC addresses) out of issues and PRs.
+| # | Bölüm | Kapsam |
+|---|-------|--------|
+| 01 | [Donanım ve flash düzeni](docs/tr/01-donanim.md) | SoC, bootloader, MTD bölümleri, RAM adres haritası |
+| 02 | [Brick nedeni](docs/tr/02-brick-nedeni.md) | UBI `vid_hdr_offset` 512'ye karşı 2048 kök nedeni |
+| 03 | [Lehimsiz UART kurulumu](docs/tr/03-uart-kurulumu.md) | Pi (ya da USB-TTL) ile karttaki seri header'ı bağlama |
+| 04 | [Bootloader rescue httpd](docs/tr/04-rescue-httpd.md) | ROM içi HTTP yükleyicinin gerçek davranışı (tersine mühendislik) |
+| 05 | [Adım adım kurtarma](docs/tr/05-kurtarma-adimlar.md) | `bldr>`'dan RAM OpenWrt'ye tam çalışan sıra |
+| 06 | [Mover ve XMODEM](docs/tr/06-mover-xmodem.md) | Neden taşıyıcı gerekir ve nasıl doğrulanır |
+| 07 | [Yedek ve sysupgrade](docs/tr/07-yedek-sysupgrade.md) | MTD yedekleri, kuru çalıştırma, kalıcı flaş, reboot testi |
+| 08 | [Ana router kurulumu](docs/tr/08-ana-router.md) | PPPoE WAN, firewall/NAT, Wi-Fi, kopmasız SSID geçişi |
+| 09 | [Sorun giderme ve gerçek senaryolar](docs/tr/09-sorun-giderme.md) | Yaşanan her çıkmaz ve çözümü |
+| 10 | [Çıkarılan dersler](docs/tr/10-dersler.md) | Bizim hatalarımız → somut kurallar |
+| 11 | [Platform araştırması](docs/tr/11-platform-arastirma.md) | "UART'sız olur mu?" + EcoNet EN751221 ailesi bulguları |
 
-## License
+Yardımcı scriptler (genelleştirilmiş, kişisel veri yok): [scripts/](scripts/).
 
-[MIT](LICENSE). Documentation and scripts may be reused with attribution.
+---
 
-## Credits & sources
+## Katkı
 
-**Be clear about what came from where:**
+Düzeltmeler, ek senaryolar ve komşu kartlardaki (diğer EcoNet EN751221 cihazları)
+sonuçlar memnuniyetle karşılanır. Lütfen kişisel verileri (kimlik bilgileri, genel
+IP'ler, SSID'ler, MAC adresleri) issue ve PR'lardan uzak tutun.
 
-- The **device support itself** — the OpenWrt `econet-en751221` target and the
-  Archer C5v profile — is **not** this repo's work. It comes from the OpenWrt
-  project and the contributors below. You get your firmware images from them, not
-  from here.
-- The **recovery technique** documented here (the bootloader rescue-httpd behaviour,
-  the RAM-relocation "mover", the exact `bldr>` sequence, the UBI geometry
-  diagnosis) was worked out empirically during a real unbrick of a boot-looping
-  C5v. That's the original contribution of this repository.
+## Lisans
 
-### Thank you to
+[MIT](LICENSE).
 
-- **The [OpenWrt project](https://openwrt.org/)** and everyone maintaining the
-  `econet` / EN751221 platform.
-- **[@EmreYavuzalp](https://github.com/EmreYavuzalp)** — brought the Archer C5v to
-  OpenWrt: upstream PR [openwrt/openwrt#25889](https://github.com/openwrt/openwrt/pull/25889)
-  (new target: TP-Link Archer C5v) and PR
-  [#25704](https://github.com/openwrt/openwrt/pull/25704) (bringing up the EN751221's
-  second VPE). Also a device port repo:
+## Teşekkür ve kaynaklar
+
+**Neyin nereden geldiği konusunda net olalım:**
+
+- **Cihaz desteğinin kendisi** — OpenWrt `econet-en751221` hedefi ve Archer C5v
+  profili — **bu reponun işi değildir.** OpenWrt projesinden ve aşağıdaki
+  katkıcılardan gelir. Firmware imajlarını buradan değil, onlardan edinirsin.
+- Burada belgelenen **kurtarma tekniği** (bootloader rescue-httpd davranışı, RAM'e
+  taşıyan "mover", tam `bldr>` sırası, UBI geometri teşhisi) boot döngüsündeki bir
+  C5v'nin gerçek kurtarılması sırasında deneyerek çıkarıldı. Bu reponun özgün katkısı
+  budur.
+
+### Teşekkürler
+
+- **[OpenWrt projesi](https://openwrt.org/)** ve `econet` / EN751221 platformunu
+  sürdüren herkese.
+- **[@EmreYavuzalp](https://github.com/EmreYavuzalp)** — Archer C5v'yi OpenWrt'ye
+  kazandırdı: üst akış PR
+  [openwrt/openwrt#25889](https://github.com/openwrt/openwrt/pull/25889) (yeni hedef:
+  TP-Link Archer C5v) ve PR
+  [#25704](https://github.com/openwrt/openwrt/pull/25704) (EN751221'in ikinci VPE
+  çekirdeğini ayağa kaldırma). Ayrıca cihaz port deposu:
   [EmreYavuzalp/openwrt-tplink-archer-c5v](https://github.com/EmreYavuzalp/openwrt-tplink-archer-c5v).
 - **[@XperfectTR](https://github.com/XperfectTR)** —
   [openwrt-archer-c5v-phone](https://github.com/XperfectTR/openwrt-archer-c5v-phone):
-  an OpenWrt build for the C5v with a working analog phone port (SIP, caller ID),
-  and a serial-plus-USB NAND install guide that is valuable prior art for anyone
-  installing (rather than rescuing) this board.
-- Additional community ports and mirrors for the same hardware (and the Vestel
-  16DGW9000 clone):
+  C5v için çalışan analog telefon portlu (SIP, arayan kimliği) bir OpenWrt derlemesi
+  ve bu kartı (kurtarmak değil) **kurmak** isteyenler için değerli bir seri+USB NAND
+  kurulum rehberi.
+- Aynı donanım (ve Vestel 16DGW9000 klonu) için ek topluluk portları:
   [@ozgunokan](https://github.com/ozgunokan/openwrt-tplink-archer-c5v),
   [@echza](https://github.com/echza/openwrt-tplink-archer-c5v),
   [@woguz](https://github.com/woguz/openwrt-vestel-16dgw9000).
 
-> **Status note (as of late 2026):** mainline merge of the C5v target was still in
-> flight (PR #25889) and several community forks provided working builds. Check the
-> current status on GitHub and the [OpenWrt Table of Hardware](https://openwrt.org/toh/start)
-> before you flash.
+> **Durum notu (2026 sonu itibarıyla):** C5v hedefinin mainline'a merge'ü henüz
+> sürüyordu (PR #25889) ve birkaç topluluk forku çalışan derlemeler sağlıyordu.
+> Flaşlamadan önce GitHub'daki güncel durumu ve
+> [OpenWrt Donanım Tablosu](https://openwrt.org/toh/start)'nu kontrol et.
 
-This repository is an independent community guide and is not affiliated with
-TP-Link or OpenWrt.
+Bu depo bağımsız bir topluluk rehberidir; TP-Link veya OpenWrt ile bağlantılı
+değildir.
